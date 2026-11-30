@@ -62,6 +62,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import android.graphics.BitmapFactory
+import com.sdyl.patrol.BuildConfig
 import com.sdyl.patrol.Graph
 import com.sdyl.patrol.core.data.LegacyAccountImporter
 import com.sdyl.patrol.core.data.SavedAccount
@@ -912,6 +913,12 @@ fun MeScreen(onLoggedOut: () -> Unit) {
                     Spacer(Modifier.height(2.dp))
                     Text(
                         "服务器 ${session.baseUrl}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        "版本 ${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}）",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

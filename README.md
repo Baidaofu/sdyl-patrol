@@ -1,5 +1,7 @@
 # sdyl-app —— 安全管控平台轻量客户端
 
+当前版本：`0.2.0`（versionCode 2）。
+
 面向**普通外操员工**重建的移动巡检客户端。范围：**巡检（核心）+ 视频监控**，支持现场 **AS1000** 蓝牙测振仪。
 不做：定位、报警/应急/推送、作业票、EAM/WMS/WOM/LIMS 等业务域。
 
@@ -99,6 +101,7 @@ app/src/main/java/com/sdyl/patrol/
 
 1. **密码加密**：`GET /inter-api/auth/v1/password/config` 返回 `encrypted=true` 时密码需要按平台约定的对称加密后再提交
    （本环境实测为 `false`，明文即可；具体密钥/算法属平台私密信息，未写入本仓库）。
-2. **401 自动重登**：原 App 会重登并重放原请求（尚未实现）。
+2. **401 自动续期/重登**：已实现。票据快过期时自动 `PUT /inter-api/auth/token/refresh`；
+   续期失败且本机记着密码时静默重新登录，并自动重放原请求（OkHttp Authenticator）。
 3. **MaterialExpressiveTheme**：material3 1.4.0 中仍为 internal，当前用公开 API 复刻同等视觉；
    待 1.5.0 正式版发布后切回 `MaterialExpressiveTheme(motionScheme = MotionScheme.expressive())`。

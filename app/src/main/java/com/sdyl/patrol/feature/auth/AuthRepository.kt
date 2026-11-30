@@ -17,6 +17,7 @@ import retrofit2.http.Body
 import retrofit2.http.GET
 import retrofit2.http.POST
 import retrofit2.http.PUT
+import java.util.concurrent.atomic.AtomicBoolean
 
 interface AuthApi {
     /** 注意：该接口响应是扁平的，不能用 BapResponse 包（见 LoginResponse 注释） */
@@ -48,6 +49,12 @@ class AuthRepository(
     private val session: SessionStore,
 ) {
     private fun service(): AuthApi = api.create(AuthApi::class.java)
+
+    /**
+     * 防止 401 时多个并发请求同时续期/重登。
+     * OkHttp Authenticator 会同步调用 [refreshOrRelogin]，这里用原子开关兜住。
+     */
+    private val refreshing = AtomicBoolean(false)
 
     val isLoggedIn: Boolean get() = session.isLoggedIn
     val displayName: String get() = session.staffName.ifBlank { session.userName }
@@ -93,7 +100,7 @@ class AuthRepository(
             throw ApiException(response.code, response.kickoutMsg ?: "未获取到登录票据")
         }
 
-        session.ticket = ticket
+        session.updateTicket(ticket, response.expire)
         session.userName = userName
         session.staffId = response.user?.staffId ?: 0L
         session.companyId = response.currentCompany?.id ?: response.user?.companyId ?: 0L
@@ -139,6 +146,51 @@ class AuthRepository(
             useHttps = useHttps,
         )
         Unit
+    }
+
+    /**
+     * 续期票据；续期失败时用本机记住的密码静默重登一次。
+     *
+     * 原版 App 不会“过一段时间就要求重新登录”，因为它会在票据快过期时刷新。
+     * 这里同样做：先 PUT /inter-api/auth/token/refresh；服务端不认旧票据时，
+     * 只有当本机确实记着这个账号的密码才尝试重新 login，绝不弹窗、不打断用户。
+     */
+    suspend fun refreshOrRelogin(): Boolean {
+        if (!session.isLoggedIn) return false
+        if (!refreshing.compareAndSet(false, true)) return false
+        try {
+            val refreshed = runCatching { service().refresh() }.getOrNull()
+            val fresh = refreshed?.takeIf { it.isOk }?.payload()
+            if (fresh != null && fresh.token.isNotBlank()) {
+                session.updateTicket(fresh.token, fresh.expire)
+                WebCookies.sync(session.serverHost, session.ticket, session.useHttps)
+                return true
+            }
+
+            // 续期接口不认旧票据（常见于 App 放了很久才打开）：用记住的密码重登
+            val user = session.userName
+            val password = session.savedPasswordFor(user, session.serverHost)
+            if (user.isBlank() || password.isNullOrBlank()) return false
+            return login(
+                host = session.serverHost,
+                userName = user,
+                password = password,
+                useHttps = session.useHttps,
+            ).isSuccess
+        } finally {
+            refreshing.set(false)
+        }
+    }
+
+    /**
+     * 票据还早就不动；快过期/不知道过期时间时才续期。
+     * [marginMillis] 默认提前 10 分钟，避免业务请求正好卡在过期点。
+     */
+    suspend fun refreshIfNeeded(marginMillis: Long = 10L * 60L * 1000L): Boolean {
+        if (!session.isLoggedIn) return false
+        val expireAt = session.ticketExpireAt
+        if (expireAt > System.currentTimeMillis() + marginMillis) return true
+        return refreshOrRelogin()
     }
 
     suspend fun logout(): Result<Unit> = runCatching {

@@ -32,6 +32,29 @@ class SessionStore(context: Context) {
         get() = sp.getString(KEY_TICKET, "").orEmpty()
         set(value) = sp.edit().putString(KEY_TICKET, value).apply()
 
+    /**
+     * 票据预计过期时间（毫秒时间戳）；0 = 不知道（旧版本升级上来）。
+     * 登录/续期时用服务端下发的 expire（秒）换算后写入。
+     */
+    var ticketExpireAt: Long
+        get() = sp.getLong(KEY_TICKET_EXPIRE_AT, 0L)
+        set(value) = sp.edit().putLong(KEY_TICKET_EXPIRE_AT, value).apply()
+
+    /** 更新票据；[expire] 兼容服务端的秒值（原版登录响应 expire=3600）。 */
+    fun updateTicket(newTicket: String, expire: Long = 0L) {
+        val now = System.currentTimeMillis()
+        // 原版给的是秒；如果服务端给了毫秒时间戳（大于 1e11）就原样用
+        val expireAt = when {
+            expire <= 0L -> 0L
+            expire < 100_000_000_000L -> now + expire * 1000L
+            else -> expire
+        }
+        sp.edit()
+            .putString(KEY_TICKET, newTicket)
+            .putLong(KEY_TICKET_EXPIRE_AT, expireAt)
+            .apply()
+    }
+
     var userName: String
         get() = sp.getString(KEY_USER, "").orEmpty()
         set(value) = sp.edit().putString(KEY_USER, value).apply()
@@ -432,7 +455,14 @@ class SessionStore(context: Context) {
 
     val isLoggedIn: Boolean get() = ticket.isNotEmpty()
 
-    fun saveLogin(t: String, user: String, name: String, staff: Long, company: Long) {
+    fun saveLogin(
+        t: String,
+        user: String,
+        name: String,
+        staff: Long,
+        company: Long,
+        expire: Long = 0L,
+    ) {
         sp.edit()
             .putString(KEY_TICKET, t)
             .putString(KEY_USER, user)
@@ -440,11 +470,13 @@ class SessionStore(context: Context) {
             .putLong(KEY_STAFF_ID, staff)
             .putLong(KEY_COMPANY_ID, company)
             .apply()
+        updateTicket(t, expire)
     }
 
     fun clearLogin() {
         sp.edit()
             .remove(KEY_TICKET)
+            .remove(KEY_TICKET_EXPIRE_AT)
             .remove(KEY_STAFF_ID)
             .remove(KEY_COMPANY_ID)
             .remove(KEY_STAFF_NAME)
@@ -458,6 +490,7 @@ class SessionStore(context: Context) {
         private const val KEY_HOST = "server_host"
         private const val KEY_HTTPS = "server_https"
         private const val KEY_TICKET = "ticket"
+        private const val KEY_TICKET_EXPIRE_AT = "ticket_expire_at"
         private const val KEY_USER = "user_name"
         private const val KEY_STAFF_NAME = "staff_name"
         private const val KEY_STAFF_ID = "staff_id"

@@ -24,6 +24,13 @@ import javax.net.ssl.X509TrustManager
  */
 class ApiClient(private val session: SessionStore) {
 
+    /**
+     * 401 时由 Graph 注入：续期票据/静默重登。
+     * 用可空回调而不是直接依赖 AuthRepository，避免 ApiClient ↔ AuthRepository 循环依赖。
+     */
+    @Volatile
+    var onAuthExpired: (() -> Boolean)? = null
+
     private val gson = GsonBuilder()
         .setLenient()
         .setDateFormat("yyyy-MM-dd'T'HH:mm:ssZ")
@@ -70,6 +77,19 @@ class ApiClient(private val session: SessionStore) {
             .hostnameVerifier { _, _ -> true }
             .addInterceptor(HeaderInterceptor(session))
             .addInterceptor(logging)
+            .authenticator { _, response ->
+                val path = response.request.url.encodedPath
+                // 登录/续期自身不触发重试，否则会递归
+                if (path.startsWith("/inter-api/auth/")) return@authenticator null
+                // 每个请求只重试一次
+                if (response.priorResponse != null) return@authenticator null
+                val refresh = onAuthExpired ?: return@authenticator null
+                if (runCatching { refresh() }.getOrDefault(false)) {
+                    response.request.newBuilder().build()
+                } else {
+                    null
+                }
+            }
             .build()
     }
 

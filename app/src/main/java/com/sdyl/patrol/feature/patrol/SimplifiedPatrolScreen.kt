@@ -502,6 +502,9 @@ fun SimplifiedPatrolScreen(
                 bad = endMs == null,
             )
 
+            // 简化巡检也要能改「上报人员」，和「我的 → 上报人员」共用同一份设置。
+            ReporterSettingCard()
+
             // 用户要求：挪到「设置结束任务时间」下面，并做得明显一些（原来是灰灰的文字按钮）
             OutlinedButton(
                 onClick = vm::arrangeTimes,

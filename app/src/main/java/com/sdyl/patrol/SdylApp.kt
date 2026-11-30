@@ -11,7 +11,10 @@ import com.sdyl.patrol.feature.auth.AuthRepository
 import com.sdyl.patrol.feature.patrol.PatrolRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 
 class SdylApp : Application() {
     override fun onCreate() {
@@ -61,6 +64,8 @@ object Graph {
         api = c
         db = database
         authRepository = AuthRepository(c, s)
+        // 业务请求 401 时让 OkHttp Authenticator 自动续期/静默重登；登录/续期路径自身不会触发。
+        c.onAuthExpired = { runBlocking { authRepository.refreshOrRelogin() } }
         signStore = SignStore(app)
         patrolRepository = PatrolRepository(c, s, database, app.cacheDir, signStore)
         personDirectory = PersonDirectory(c, app.filesDir)
@@ -72,5 +77,17 @@ object Graph {
         // 冷启动时票据已在 SP 里（不会走 login()），但 WebView 的 cookie 是内存态，
         // 必须补一次同步，否则服务端 H5（视频播放页）会跳登录页。
         if (s.isLoggedIn) WebCookies.sync(s.serverHost, s.ticket, s.useHttps)
+
+        // 票据续期：冷启动先检查一次，之后每 15 分钟检查一次。
+        // 原版 App 能长期保持登录，靠的就是这种续期；本应用以前只存 ticket 不续期，
+        // 所以过一段时间后业务请求全部 401，只能重新登录。
+        CoroutineScope(Dispatchers.IO).launch {
+            while (isActive) {
+                if (s.isLoggedIn) {
+                    runCatching { authRepository.refreshIfNeeded() }
+                }
+                delay(15L * 60L * 1000L)
+            }
+        }
     }
 }
