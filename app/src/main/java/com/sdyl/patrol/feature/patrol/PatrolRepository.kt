@@ -782,6 +782,9 @@ class PatrolRepository(
             onStep,
             forceRunning,
             includeSignPic = includeSignPic,
+            // 整单打包（简化巡检 / 普通巡检的「打包提交任务」）按原版「已检」待上传：
+            // 本地有签字就带，不先查服务端；只有结束任务/上传本区域才保留查重。
+            skipExistingSign = !includeAreas,
             includeAreas = includeAreas,
             times = times,
             clearDelay = clearDelay,
@@ -1001,8 +1004,12 @@ class PatrolRepository(
          */
         val CLAIM_TIME_FORMAT = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.CHINA)
 
-        /** 原版 `XJLogBO.mobileVersion` —— 写死在代码里的版本串 */
-        const val LOG_MOBILE_VERSION = "GenericMobile V1.0.0-0000000"
+        /** 原版 `XJLogBO.mobileVersion`。
+         *
+         * 用原版客户端实测值（6.2.8.35）而不是自造的 `GenericMobile...`：
+         * 原版「已检」待上传 zip 里就是这个串，服务端按它识别移动端版本。
+         */
+        const val LOG_MOBILE_VERSION = "YLSHiMobile V6.2.8.35-2501112-C"
     }
 
     /**

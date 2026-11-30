@@ -1,6 +1,7 @@
 package com.sdyl.patrol.feature.patrol.upload
 
 import com.google.gson.Gson
+import com.google.gson.JsonParser
 import com.sdyl.patrol.core.data.db.AreaEntity
 import com.sdyl.patrol.core.data.db.TaskEntity
 import com.sdyl.patrol.core.data.db.WorkItemEntity
@@ -160,11 +161,13 @@ class UploadPayloadTest {
     }
 
     @Test
-    fun `work bo uses taskWorkId as id when server workItemId missing`() {
+    fun `work bo falls back to local id and keeps original pack shape`() {
         val bo = PatrolUploader.workBo(work().copy(serverWorkItemId = null))
         assertEquals("1000000000000746", bo.id)
-        assertEquals("1000000000000746", bo.taskWorkId)
-        assertEquals("1000000000000746", bo.taskItemDetilId)
+        // 原版「已检」待上传的 workItems 只有 id，没有 taskWorkId/taskItemDetilId/tableInfoId
+        assertNull(bo.taskWorkId)
+        assertNull(bo.taskItemDetilId)
+        assertNull(bo.tableInfoId)
     }
 
     @Test
@@ -214,7 +217,7 @@ class UploadPayloadTest {
             signInReason = null,
             clockLat = null,
             clockLon = null,
-            clockCoordinate = "{\"lat\":0.0,\"lon\":0.0}",
+            clockCoordinate = null,
             isEndPoint = false,
             intervalTime = 0,
             isNeedSign = true,
@@ -249,16 +252,30 @@ class UploadPayloadTest {
         assertTrue(json.contains("\"id\":\"1000000000000504\""))
         assertTrue(json.contains("\"staffId\":\"1000000000000952\""))
         assertTrue(json.contains("\"payCardType\":{\"id\":\"PATROL_payCardType/card\""))
+        // 原版区域没有定位时也会带 0.0/0.0，而不是把 clockCoordinate 省略
+        val firstArea = JsonParser.parseString(json).asJsonObject
+            .getAsJsonArray("uploadTaskResultDTOs")[0].asJsonObject
+            .getAsJsonArray("workAreas")[0].asJsonObject
+        assertEquals("{\"lat\":0.0,\"lon\":0.0}", firstArea.get("clockCoordinate").asString)
 
-        // 巡检项：id 是 workItemId，taskItemDetilId 是原版拼写
+        // 巡检项：按原版「已检」待上传只保留 id，不带 taskWorkId/taskItemDetilId/tableInfoId
         assertTrue(json.contains("\"workItems\""))
-        assertTrue(json.contains("\"taskItemDetilId\""))
+        assertFalse(json.contains("\"taskItemDetilId\""))
+        assertFalse(json.contains("\"taskWorkId\""))
         assertTrue(json.contains("\"realValue\":{\"id\":\"PATROL_realValue/normal\"}"))
         assertTrue(json.contains("\"concluse\":\"5.2\""))
         assertTrue(json.contains("\"taskDetailState\":{\"id\":\"PATROL_taskDetailState/checked\"}"))
         assertTrue(json.contains("\"completeUser\":{\"id\":\"1000000000000952\",\"name\":\"张三\"}"))
         assertTrue(json.contains("\"isRealPhoto\":false"))
         assertTrue(json.contains("\"abnormalEamDetail\":false"))
+
+        // 原版「已检」待上传的 potrolTask 没有这些扩展字段
+        assertFalse(json.contains("\"completeStaffName\""))
+        assertFalse(json.contains("\"executeUser\""))
+        assertFalse(json.contains("\"advanceStartTime\""))
+        assertFalse(json.contains("\"routeTypeName\""))
+        assertFalse(json.contains("\"taskName\""))
+        assertFalse(json.contains("\"equipSkipPatrol\""))
 
         // 空值不写（朴素 Gson 不会输出 null 值）
         // 注意：不能简单找 "null" 子串 —— 单元测试里 android.os.Build 的字段都是 null，

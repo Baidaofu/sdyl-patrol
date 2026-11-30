@@ -69,7 +69,8 @@ class UploadTaskBo : UploadLogBo() {
  */
 class UploadRouteBo {
     var code: String? = null
-    var equipSkipPatrol: String = ""
+    /** 原版「已检」待上传实测不含这个键（null 会被 Gson 省略）；保留字段只为兼容旧载荷。 */
+    var equipSkipPatrol: String? = null
     var id: String? = null
     var ip: String? = null
     var isInOrder: Boolean = false

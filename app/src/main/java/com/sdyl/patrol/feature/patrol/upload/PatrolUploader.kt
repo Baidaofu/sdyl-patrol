@@ -149,15 +149,24 @@ class PatrolUploader(
          */
         forceRunning: Boolean = false,
         /**
-         * 这次载荷要不要带签字图（用户 m11701）。默认 true = 由 [shouldSkipSignPic] 先查服务端：
-         * 已有这单的签字图就自动跳过。
+         * 这次载荷要不要带签字图（用户 m11701）。
          *
-         * 原版（以及本应用以前）每提交一次就往文件服务加一张 `xjTaskPic_*.jpg`，
-         * 用户那条任务因此攒了好几张（手机 A、手机 B、本应用各一次，m12024 时已是 5 张）。
+         * true 时还要看 [skipExistingSign]：
+         *  - 非打包路径默认先查服务端，已有签字就跳过；
+         *  - 打包路径（原版「已检」待上传）直接把本机签字带上，不查服务端。
+         *
          * **只影响签字图**，`potrolTask.signPicPath` 也一并留空，
          * 服务端既有的那张图和 `workAreas[].SignPic`（= 任务 tableInfoId）都不受影响。
          */
         includeSignPic: Boolean = true,
+        /**
+         * 打包上传要不要先查服务端已有签字图并跳过。
+         *
+         * 原版「已检」待上传是**直接把本机任务行转换成一个 zip**：本地有签字就带，
+         * 不先问服务端。简化巡检 / 普通巡检的「打包提交任务」要和它一致，
+         * 因此这两条路径传 false；「上传本区域」「结束任务」仍保留查重，避免重复补图。
+         */
+        skipExistingSign: Boolean = true,
         /**
          * 载荷里要不要带 `workAreas[] / workItems[]`（用户 m12413）。
          *
@@ -183,10 +192,9 @@ class PatrolUploader(
     ): Outcome {
         if (areas.isEmpty()) throw ApiException(0, "没有待上传的数据")
 
-        // 签字图查重（用户 m11701 / m12024）—— 特意放在这里而不是调用方：
-        // 「提交任务」「上传本区域」「一键上传待上传数据」三条路径最后都会走 upload()，
-        // 之前只有「提交任务」那条查过服务端，用户单区域上传又给同一单攒出两张签字图。
-        val skipSign = includeSignPic && shouldSkipSignPic(areas, onStep)
+        // 签字图查重（用户 m11701 / m12024）：只有非打包路径才做。
+        // 打包路径按原版「已检」待上传的语义，本机有签字就直接带，不先问服务端。
+        val skipSign = includeSignPic && skipExistingSign && shouldSkipSignPic(areas, onStep)
 
         // 签字图（用户 m05038）：名字按原版约定 `xjTaskPic_yyyyMMdd_HHmmss.jpg` 现取一次，
         // 既作 zip 里的条目名（`pics/<名字>`），也作载荷里的 `potrolTask.signPicPath`。
@@ -416,6 +424,9 @@ class PatrolUploader(
         /** zip 里放签字图的目录（原版 `pics/`） */
         const val PIC_DIR_NAME = "pics"
 
+        /** 原版区域没有定位时落盘的坐标（`"{\"lat\":0.0,\"lon\":0.0}"`） */
+        const val DEFAULT_CLOCK_COORDINATE = "{\"lat\":0.0,\"lon\":0.0}"
+
         /** 原版签字图名前缀，完整形如 `xjTaskPic_20261014_061320.jpg` */
         const val SIGN_PIC_PREFIX = "xjTaskPic_"
 
@@ -516,10 +527,12 @@ class PatrolUploader(
         /**
          * 任务 → `potrolTask`。
          *
-         * 原版这一块是 `GsonUtil.gsonToBean(gsonString(XJTaskDTO), XJUploadTaskBO.class)`，
-         * 只有 JSON 键名对得上的字段能存活，存活下来的就是
-         * `id / tableNo / tableInfoId / taskType / taskState / workRoute / routeTypeName /
-         *  startTime / endTime / advanceStartTime / executeUser / isTemp / ip / 日志三件套`。
+         * 形状按原版「已检」待上传 zip 实测（2026-12-01 本机原版 6.2.8.35）：
+         * `completeStaff / eamsOperateState / endTime / equipmentModel / id / isTemp /
+         *  log / macAddress / mobileVersion / signPicPath / startTime / tableInfoId /
+         *  tableNo / taskState / taskType / workRoute`。
+         * 原版 zip 里**没有** `taskName / completeStaffName / executeUser / advanceStartTime /
+         * routeTypeName / potrolTask.ip`，所以这里也不写，保持逐字段同形。
          * `workRoute` 是必填外键——少了它服务端保存任务会失败。
          */
         internal fun taskBo(
@@ -539,7 +552,6 @@ class PatrolUploader(
             id = t.taskId
             tableNo = t.tableNo
             tableInfoId = t.tableInfoId
-            taskName = t.taskName
             taskType = t.taskType
             /*
              * 完成人：原版 `XJUploadDataBO(z=false, …)` 一定会写
@@ -553,7 +565,6 @@ class PatrolUploader(
                 val name = reporterName?.takeIf { it.isNotBlank() }
                 if (id == null && name == null) null else UploadIdName(id, name)
             }
-            completeStaffName = reporterName?.takeIf { it.isNotBlank() }
             /*
              * 任务日志（用户 m05038 第 2 条）：原版 `potrolTask.log` 是
              * `2026-10-14 05:32:32 张三 获取任务；2026-10-14 06:00:09 张三 开始任务；…`，
@@ -583,15 +594,9 @@ class PatrolUploader(
             } else {
                 UploadIdValue(t.taskStateId, t.taskStateLabel)
             }
-            routeTypeName = t.routeTypeId?.let { UploadIdValue(it, t.routeTypeLabel) }
             startTime = t.startTime.takeIf { it > 0 }
             endTime = t.endTime.takeIf { it > 0 }
-            advanceStartTime = t.advanceStartTime.takeIf { it > 0.0 }
-            // 用户 m14256：区域作业页记的巡检人优先，其次才是本机任务行上的执行人
-            executeUser = (reporterId?.takeIf { it.isNotBlank() } ?: t.executeUser)
-                ?.let { UploadIdOnly(it) }
             isTemp = t.isTemp
-            ip = baseUrl
             workRoute = t.groupId?.let { gid ->
                 UploadRouteBo().apply {
                     id = gid
@@ -637,7 +642,11 @@ class PatrolUploader(
                 a.signStaffName ?: reporterName?.takeIf { it.isNotBlank() },
             )
             remark = a.signInReason?.takeIf { it.isNotBlank() }
-            clockCoordinate = a.clockCoordinate ?: buildClockCoordinate(a)
+            // 原版「已检」待上传里每个区域都有 clockCoordinate；本机没有定位时
+            // 原版落的就是 0.0/0.0，这里保持同样的形状。
+            clockCoordinate = a.clockCoordinate
+                ?: buildClockCoordinate(a)
+                ?: DEFAULT_CLOCK_COORDINATE
         }
 
         internal fun buildClockCoordinate(a: AreaEntity): String? {
@@ -661,6 +670,9 @@ class PatrolUploader(
          *
          * 其余裁剪规则逐条照抄原版 `XJUploadDataBO.getWorkItems(isMerge, list)`：
          * 结论为「正常」时清空异常原因与通用原因；跳过的条目清空结论与实测值。
+         *
+         * 原版「已检」待上传的 workItems 只有 `id`，没有 `taskWorkId/taskItemDetilId/tableInfoId`；
+         * 这几个字段在简化版里是本地主键，不能写进 zip，否则形状和原版不一致。
          */
         internal fun workBo(
             w: WorkItemEntity,
@@ -671,9 +683,6 @@ class PatrolUploader(
             val state = w.taskDetailState ?: WorkItemState.CHECKED
             val bo = UploadWorkBo()
             bo.id = w.serverWorkItemId ?: w.id
-            bo.taskWorkId = w.id
-            bo.taskItemDetilId = w.id
-            bo.tableInfoId = w.tableInfoId
             bo.taskDetailState = UploadIdOnly(state)
 
             // 本应用本地：concluse = 结论码，realValue = 实测值 —— 交换后发出
