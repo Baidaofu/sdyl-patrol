@@ -16,6 +16,8 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -64,7 +66,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.util.Date
-import kotlin.random.Random
 
 /**
  * 「简化巡检」（用户 m08985 第 3 条）。
@@ -89,11 +90,27 @@ class SimplifiedPatrolViewModel(private val tableNo: String) : ViewModel() {
     private val _areaTimes = MutableStateFlow<Map<String, String>>(emptyMap())
     val areaTimes = _areaTimes.asStateFlow()
 
-    private val _startText = MutableStateFlow(patrolDateTimeFormat.format(Date()))
+    private val _startText = MutableStateFlow("")
     val startText = _startText.asStateFlow()
 
-    private val _endText = MutableStateFlow(patrolDateTimeFormat.format(Date()))
+    private val _endText = MutableStateFlow("")
     val endText = _endText.asStateFlow()
+
+    /**
+     * 哪些字段被「固定」了（固定后点随机不会变）。
+     * 用户要求：可以先固定某个值，再按随机只改其余的值。
+     */
+    private val _lockedStart = MutableStateFlow(false)
+    val lockedStart = _lockedStart.asStateFlow()
+
+    private val _lockedEnd = MutableStateFlow(false)
+    val lockedEnd = _lockedEnd.asStateFlow()
+
+    private val _lockedPoints = MutableStateFlow<Set<String>>(emptySet())
+    val lockedPoints = _lockedPoints.asStateFlow()
+
+    /** 进入页面后只自动排一次，之后用户改了就不再自动覆盖 */
+    private var autoArranged = false
 
     private val _busy = MutableStateFlow<String?>(null)
     val busy = _busy.asStateFlow()
@@ -143,10 +160,11 @@ class SimplifiedPatrolViewModel(private val tableNo: String) : ViewModel() {
             repo.observeAreas(tableNo).collect { list: List<AreaEntity> ->
                 _areas.value = list.sortedBy { it.sort }
                 val old = _areaTimes.value
-                val now = patrolDateTimeFormat.format(Date())
-                _areaTimes.value = list.associate { it.id to (old[it.id] ?: now) }
+                _areaTimes.value = list.associate { it.id to old[it.id].orEmpty() }
                 // 巡检项要先拉到本机，界面才能给出「实际结果」设置
                 loadAreaItems()
+                // 用户要求：进入页面**不要**填当前时间，而是自动随机排一次合理时间
+                autoArrangeOnce()
             }
         }
     }
@@ -178,7 +196,10 @@ class SimplifiedPatrolViewModel(private val tableNo: String) : ViewModel() {
 
     fun reload() {
         viewModelScope.launch {
-            runCatching { Graph.db.taskDao().byTableNo(tableNo) }.getOrNull()?.let { _task.value = it }
+            runCatching { Graph.db.taskDao().byTableNo(tableNo) }.getOrNull()?.let {
+                _task.value = it
+                autoArrangeOnce()
+            }
         }
         loadAreaItems()
     }
@@ -187,24 +208,27 @@ class SimplifiedPatrolViewModel(private val tableNo: String) : ViewModel() {
 
     fun setEnd(text: String) { _endText.value = text }
 
+    fun toggleStartLock() { _lockedStart.value = !_lockedStart.value }
+
+    fun toggleEndLock() { _lockedEnd.value = !_lockedEnd.value }
+
+    fun togglePointLock(areaId: String) {
+        _lockedPoints.value = if (areaId in _lockedPoints.value) {
+            _lockedPoints.value - areaId
+        } else {
+            _lockedPoints.value + areaId
+        }
+    }
+
     fun setSignType(type: String) { _signType.value = type }
 
     fun setSignReason(text: String) { _signReason.value = text }
 
     /**
-     * 自动随机排时间（用户最新声明，2026-10-14）。
+     * 自动随机排时间（用户要求）。
      *
-     * 窗口取任务自身的计划时间，一次把三个东西都排好：
-     *  1) 计划开始 < 实际开始 < 任何巡检点签到时间 < 实际结束 < 计划结束；
-     *  2) 计划开始 < 实际开始 < 计划开始 + 15 分钟；
-     *  3) 计划结束 − 15 分钟 < 实际结束 < 计划结束；
-     *  4) 巡检点与「计划开始+15 分钟」「计划结束−15 分钟」无强制大小关系，可以重合；
-     *  5) 任意两个巡检点之间 ≥ 120 秒。
-     *
-     * 实际开始、实际结束都在各自允许区间里**随机**取值（重试若干次直到中间放得下所有点位），
-     * 点位之间至少 120 秒、实际开始→点1 与点n→实际结束各至少 1 分钟，
-     * 富余时间随机切分补给各段，所以每次点出来都不一样。
-     * （早前写死的「+1、+2、+2」只是某次现场口述流程，已删。）
+     * 窗口取任务自身的计划时间；不贴计划边界、跨度不超过窗口 85%，避免极端取值。
+     * 被「固定」的字段保持不变，其余重排；固定值本身排不下时报错提示。
      * 只改文本框，不写库、不联网。
      */
     fun arrangeTimes() {
@@ -219,61 +243,76 @@ class SimplifiedPatrolViewModel(private val tableNo: String) : ViewModel() {
             _toast.value = "这个任务还没有巡检点，先联网获取任务"
             return
         }
-        val minute = 60_000L
-        val quarter = 15 * minute // 要求 2/3 的 ±15 分钟
-        val pointGap = 2 * minute // 要求 5：点位之间 ≥120 秒
-        val edge = minute // 实际开始→点1、点n→实际结束
-        val n = areas.size
-        val need = edge * 2 + pointGap * (n - 1)
-        // 最紧的可行窗口：实际开始最早 = 计划开始+1 分钟，实际结束最晚 = 计划结束−1 秒
-        val minWindow = minute + need + 1_000L
-        val window = planEnd - planStart
-        if (window < minWindow) {
-            _toast.value =
-                "计划窗口只有 ${window / minute} 分钟，排不下：$n 个巡检点至少要 " +
-                    "${(minWindow + minute - 1) / minute} 分钟（实际开始≥计划开始+1 分钟、点间隔≥2 分钟、实际结束<计划结束）"
-            return
+
+        val fixedStart = if (_lockedStart.value) {
+            parsePatrolTimeOrNull(_startText.value)
+                ?: run {
+                    _toast.value = "固定的开始时间格式不对，应为 yyyy-MM-dd HH:mm:ss"
+                    return
+                }
+        } else {
+            null
         }
-        // 要求 2/3：实际开始 ∈ (计划开始, 计划开始+15分钟)，实际结束 ∈ (计划结束−15分钟, 计划结束)
-        var start = 0L
-        var end = 0L
-        var fitted = false
-        repeat(64) {
-            if (fitted) return@repeat
-            val s = planStart + minute + Random.nextLong(quarter - minute)
-            val e = planEnd - (1_000L + Random.nextLong(quarter - 1_000L))
-            if (e - s >= need) {
-                start = s
-                end = e
-                fitted = true
-            }
+        val fixedEnd = if (_lockedEnd.value) {
+            parsePatrolTimeOrNull(_endText.value)
+                ?: run {
+                    _toast.value = "固定的结束时间格式不对，应为 yyyy-MM-dd HH:mm:ss"
+                    return
+                }
+        } else {
+            null
         }
-        if (!fitted) {
-            // 计划窗口很紧：退到「最宽窗口」，实在不行才报错
-            start = planStart + minute
-            end = planEnd - 1_000L
-            if (end - start < need) {
-                _toast.value = "这个任务的计划窗口太窄，$n 个巡检点排不下（点间隔≥2 分钟）"
+        val fixedPoints = LinkedHashMap<Int, Long>()
+        areas.forEachIndexed { index, area ->
+            if (area.id !in _lockedPoints.value) return@forEachIndexed
+            val t = parsePatrolTimeOrNull(_areaTimes.value[area.id].orEmpty())
+            if (t == null) {
+                _toast.value = "固定的巡检点${index + 1}时间格式不对，应为 yyyy-MM-dd HH:mm:ss"
                 return
             }
+            fixedPoints[index] = t
         }
-        val slack = end - start - need
-        // 富余时间随机切 n 段，补给 实际开始→点1 与各点之间的间隔；
-        // 剩下的自然落在「最后一点→实际结束」上（至少 edge）
-        val cuts = (0 until n).map { Random.nextLong(slack + 1) }.sorted()
-        val extra = ArrayList<Long>(n + 1)
-        var prev = 0L
-        cuts.forEach { extra.add(it - prev); prev = it }
-        extra.add(slack - prev)
-        var t = start + edge + extra[0]
-        val times = _areaTimes.value.toMutableMap()
-        areas.forEachIndexed { i, area ->
-            times[area.id] = patrolDateTimeFormat.format(Date(t))
-            if (i < n - 1) t += pointGap + extra[i + 1]
+
+        ScheduleRules.generate(
+            planStart = planStart,
+            planEnd = planEnd,
+            count = areas.size,
+            fixedStart = fixedStart,
+            fixedEnd = fixedEnd,
+            fixedPoints = fixedPoints,
+        ).onSuccess { times ->
+            applyTimes(areas, times)
+        }.onFailure { e ->
+            _toast.value = e.message ?: "排不出合适的时间"
         }
-        _areaTimes.value = times
-        _startText.value = patrolDateTimeFormat.format(Date(start))
-        _endText.value = patrolDateTimeFormat.format(Date(end))
+    }
+
+    private fun applyTimes(areas: List<AreaEntity>, times: ScheduleRules.Times) {
+        _startText.value = patrolDateTimeFormat.format(Date(times.start))
+        _endText.value = patrolDateTimeFormat.format(Date(times.end))
+        val map = _areaTimes.value.toMutableMap()
+        areas.forEachIndexed { index, area ->
+            times.points.getOrNull(index)?.let {
+                map[area.id] = patrolDateTimeFormat.format(Date(it))
+            }
+        }
+        _areaTimes.value = map
+    }
+
+    /** 进入页面自动排一次；排不下（计划窗口太窄）时保持空白并提示一次 */
+    private fun autoArrangeOnce() {
+        if (autoArranged) return
+        val task = _task.value ?: return
+        val areas = _areas.value
+        if (areas.isEmpty()) return
+        autoArranged = true
+        if (task.startTime <= 0L || task.endTime <= task.startTime) return
+        ScheduleRules.generate(
+            planStart = task.startTime,
+            planEnd = task.endTime,
+            count = areas.size,
+        ).onSuccess { applyTimes(areas, it) }
+            .onFailure { _toast.value = it.message ?: "自动排时间失败" }
     }
 
     fun setAreaTime(areaId: String, text: String) {
@@ -405,6 +444,9 @@ fun SimplifiedPatrolScreen(
     val signReason by vm.signReason.collectAsStateWithLifecycle()
     val areaItems by vm.areaItems.collectAsStateWithLifecycle()
     val itemValues by vm.itemValues.collectAsStateWithLifecycle()
+    val lockedStart by vm.lockedStart.collectAsStateWithLifecycle()
+    val lockedEnd by vm.lockedEnd.collectAsStateWithLifecycle()
+    val lockedPoints by vm.lockedPoints.collectAsStateWithLifecycle()
 
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(toast) {
@@ -415,8 +457,16 @@ fun SimplifiedPatrolScreen(
     }
     val startMs = parsePatrolTimeOrNull(startText)
     val endMs = parsePatrolTimeOrNull(endText)
-    val timeBad = startMs == null || endMs == null ||
-        areas.any { parsePatrolTimeOrNull(areaTimes[it.id].orEmpty()) == null }
+    val pointMs = areas.map { parsePatrolTimeOrNull(areaTimes[it.id].orEmpty()) ?: 0L }
+    // 和普通巡检同一套判据：格式/先后/间隔不对就把对应输入框标红
+    val validation = ScheduleRules.validate(
+        planStart = task?.startTime ?: 0L,
+        planEnd = task?.endTime ?: 0L,
+        start = startMs ?: 0L,
+        points = pointMs,
+        end = endMs ?: 0L,
+    )
+    val timeBad = validation.anyBad
 
     Scaffold(
         snackbarHost = {
@@ -474,7 +524,9 @@ fun SimplifiedPatrolScreen(
                 value = startText,
                 onValueChange = vm::setStart,
                 onNow = { vm.setStart(vm.nowText()) },
-                bad = startMs == null,
+                bad = validation.startBad,
+                locked = lockedStart,
+                onToggleLock = vm::toggleStartLock,
             )
 
             Text("巡检点（${areas.size}）", style = MaterialTheme.typography.titleMedium)
@@ -484,7 +536,9 @@ fun SimplifiedPatrolScreen(
                     value = areaTimes[area.id].orEmpty(),
                     onValueChange = { vm.setAreaTime(area.id, it) },
                     onNow = { vm.setAreaTime(area.id, vm.nowText()) },
-                    bad = parsePatrolTimeOrNull(areaTimes[area.id].orEmpty()) == null,
+                    bad = index in validation.badPoints,
+                    locked = area.id in lockedPoints,
+                    onToggleLock = { vm.togglePointLock(area.id) },
                 )
                 // 「实际结果」设置（用户要求）：是否型给 是/否，其它给 正常/异常/可疑
                 SimplifiedAreaItems(
@@ -499,11 +553,19 @@ fun SimplifiedPatrolScreen(
                 value = endText,
                 onValueChange = vm::setEnd,
                 onNow = { vm.setEnd(vm.nowText()) },
-                bad = endMs == null,
+                bad = validation.endBad,
+                locked = lockedEnd,
+                onToggleLock = vm::toggleEndLock,
             )
 
             // 简化巡检也要能改「上报人员」，和「我的 → 上报人员」共用同一份设置。
             ReporterSettingCard()
+
+            Text(
+                "点右侧的锁可以固定某个时间：再按随机时固定值不变，只重排其余时间。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
 
             // 用户要求：挪到「设置结束任务时间」下面，并做得明显一些（原来是灰灰的文字按钮）
             OutlinedButton(
@@ -519,7 +581,7 @@ fun SimplifiedPatrolScreen(
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(Modifier.width(8.dp))
-                Text("自动随机排实际开始 / 各巡检点 / 实际结束")
+                Text("自动随机排时间（固定的保持不变）")
             }
 
             // 签到方式：跟常规区域作业面板一致，默认 NFC刷卡签到；手动签到必须填原因（用户 m04138）
@@ -552,11 +614,22 @@ fun SimplifiedPatrolScreen(
             }
 
             if (timeBad) {
-                Text(
-                    "时间格式应为 yyyy-MM-dd HH:mm:ss",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    validation.issues.take(3).forEach { issue ->
+                        Text(
+                            issue,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    if (validation.issues.size > 3) {
+                        Text(
+                            "还有 ${validation.issues.size - 3} 条问题…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
             }
 
             Button(
@@ -625,16 +698,33 @@ private fun TimeField(
     onValueChange: (String) -> Unit,
     onNow: () -> Unit,
     bad: Boolean,
+    locked: Boolean = false,
+    onToggleLock: (() -> Unit)? = null,
 ) {
-    // 用户 m06106：改成六个格子分块填入（中间的分隔符不用打）+ 日期/时间圆盘选择
-    DateTimeField(
-        label = label,
-        value = value,
-        onValueChange = onValueChange,
-        isError = bad,
-        onNow = onNow,
-        modifier = Modifier.fillMaxWidth(),
-    )
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        // 用户 m06106：改成六个格子分块填入（中间的分隔符不用打）+ 日期/时间圆盘选择
+        DateTimeField(
+            label = label,
+            value = value,
+            onValueChange = onValueChange,
+            isError = bad,
+            onNow = onNow,
+            modifier = Modifier.weight(1f),
+        )
+        if (onToggleLock != null) {
+            IconButton(onClick = onToggleLock) {
+                Icon(
+                    imageVector = if (locked) Icons.Filled.Lock else Icons.Filled.LockOpen,
+                    contentDescription = if (locked) "取消固定" else "固定这个时间",
+                    tint = if (locked) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
+        }
+    }
 }
 
 /**
