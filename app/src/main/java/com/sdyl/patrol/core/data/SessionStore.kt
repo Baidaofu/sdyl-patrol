@@ -480,9 +480,12 @@ class SessionStore(context: Context) {
      */
     var myClaimedTaskNos: Set<String>
         get() {
-            val key = scopedKey(KEY_MY_CLAIMED, accountKey)
-            migrateLegacyAccountScoped(KEY_MY_CLAIMED, key)
-            return sp.getStringSet(key, emptySet())?.toSet() ?: emptySet()
+            // 旧版本的全局键混着多个账号的单，谁读到谁串号 —— 直接丢弃不迁移。
+            // 「我领过的」在服务端有 acquirerId 可查（见 fetchMyServerTableNos），
+            // 丢掉的只是筛选提示，不会丢任何业务数据。
+            if (sp.contains(KEY_MY_CLAIMED)) sp.edit().remove(KEY_MY_CLAIMED).apply()
+            return sp.getStringSet(scopedKey(KEY_MY_CLAIMED, accountKey), emptySet())
+                ?.toSet() ?: emptySet()
         }
         set(value) = sp.edit().putStringSet(scopedKey(KEY_MY_CLAIMED, accountKey), value).apply()
 
@@ -533,9 +536,9 @@ class SessionStore(context: Context) {
     }
 
     /**
-     * 老版本把「我领过的任务」「离线时间账本」存成了**全局**键，换账号会串。
-     * 升级时把旧值搬给**当前**这个账号（用的人大概率就是它的主人），然后删掉全局键，
-     * 之后其他账号各有各的键，不会再看到别人的东西。
+     * 老版本把「离线时间账本」存成了**全局**键。升级时把它搬给**当前**这个账号
+     * （用的人大概率就是它的主人），然后删掉全局键 —— 这份是没上传的业务数据，
+     * 不能像「我领过的任务」那样直接丢弃。
      */
     private fun migrateLegacyAccountScoped(legacyKey: String, scopedKey: String) {
         if (!sp.contains(legacyKey)) return
