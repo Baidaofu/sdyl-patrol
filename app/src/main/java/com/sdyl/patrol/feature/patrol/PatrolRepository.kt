@@ -71,8 +71,8 @@ class PatrolRepository(
      * 我签过到的任务号（主页「我的」分类用）。
      * 服务端任务投影不带 executeUser，也没有「按领取人过滤」的接口，只能本地反推。
      */
-    fun observeMySignedTableNos(): Flow<List<String>> =
-        areaDao.observeTaskNosSignedBy(session.staffId.toString())
+    fun observeMySignedTableNos(staffId: String): Flow<List<String>> =
+        areaDao.observeTaskNosSignedBy(staffId)
     fun observeAreas(tableNo: String): Flow<List<AreaEntity>> = areaDao.observeByTask(tableNo)
     fun observeDevices(tableNo: String, areaId: String): Flow<List<DeviceEntity>> =
         deviceDao.observeByArea(tableNo, areaId)
@@ -143,7 +143,8 @@ class PatrolRepository(
             .filter { it.isNotBlank() && it !in serverNos }
         if (localInWindow.isEmpty()) return 0
         // 本机记过离线开始/收工、或区域里有未上传的签到 / 巡检项的，保留
-        val safe = localInWindow.filterNot { session.hasOfflineTimes(it) }
+        // 账本按账号隔离，这里要查「任意账号」：别人的未上传离线记录也不能被这次刷新删掉
+        val safe = localInWindow.filterNot { session.hasOfflineTimesInAnyAccount(it) }
         if (safe.isEmpty()) return 0
         val dirty = areaDao.tasksWithLocalChanges(safe).toSet()
         // 本机刚领取（还没来得及被服务端列表反映出来）的任务也不能删

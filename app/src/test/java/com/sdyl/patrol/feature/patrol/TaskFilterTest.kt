@@ -20,6 +20,21 @@ class TaskFilterTest {
         assertFalse(taskMatchesFilter(PatrolTaskState.COMPLETED, TaskFilter.MINE, mineHit = false))
     }
 
+    /**
+     * 账号隔离（用户反馈）：B 领的任务不能出现在 A 的「我的」里。
+     * 「我的」的判据是「本机记的 ∪ 服务端按领取人查的」，这两个集合现在按账号分开存，
+     * 所以 A 的集合里根本不该有 B 的单。
+     */
+    @Test
+    fun `tasks claimed by another account do not show up in mine`() {
+        val accountAClaimed = setOf("patrolTask_20261201_A")
+        val accountBClaimed = setOf("patrolTask_20261201_B")
+        val taskClaimedByB = "patrolTask_20261201_B"
+
+        assertFalse(taskMatchesFilter(PatrolTaskState.COMPLETED, TaskFilter.MINE, taskClaimedByB in accountAClaimed))
+        assertTrue(taskMatchesFilter(PatrolTaskState.COMPLETED, TaskFilter.MINE, taskClaimedByB in accountBClaimed))
+    }
+
     @Test
     fun `unlimited accepts every state`() {
         listOf(

@@ -6,6 +6,9 @@ import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import com.sdyl.patrol.BuildConfig
 import com.sdyl.patrol.core.device.DeviceIdentity
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * 服务器地址 + 登录态 + 当前用户信息 + 软件设置。
@@ -92,6 +95,26 @@ class SessionStore(context: Context) {
         } else {
             "user_" + userName.ifBlank { "anonymous" }
         }
+
+    /**
+     * 当前账号键的变化流（切账号/退出登录时刷新）。
+     *
+     * 原版客户端换账号后「我的」不会串号，是因为一切都按登录人查。
+     * 本应用的任务列表 ViewModel 是常驻的，只有订阅这个流才能在切账号的当下
+     * 把旧账号的「我领的 / 我签到的」清掉，而不是等用户手动刷新。
+     */
+    private val _accountKeyFlow = MutableStateFlow(accountKey)
+    val accountKeyFlow: StateFlow<String> = _accountKeyFlow.asStateFlow()
+
+    /** 当前登录人员 ID 的变化流（「我签过到的任务」按它查询） */
+    private val _staffIdFlow = MutableStateFlow(staffId.toString())
+    val staffIdFlow: StateFlow<String> = _staffIdFlow.asStateFlow()
+
+    /** 登录/退出/切账号后调用：把账号相关的内存状态同步成最新的 */
+    fun refreshAccountKey() {
+        _accountKeyFlow.value = accountKey
+        _staffIdFlow.value = staffId.toString()
+    }
 
     /* ------------------------- 软件设置 ------------------------- */
 
@@ -380,8 +403,12 @@ class SessionStore(context: Context) {
         val prevState: String = "",
     )
 
+    /** 账号隔离的离线账本键：不同账号互不可见（原版换账号也不会串） */
+    private val offlineTimesKey: String get() = scopedKey(KEY_OFFLINE_TIMES, accountKey)
+
     private fun offlineMap(): MutableMap<String, OfflineTimes> {
-        val raw = sp.getString(KEY_OFFLINE_TIMES, null)
+        migrateLegacyAccountScoped(KEY_OFFLINE_TIMES, offlineTimesKey)
+        val raw = sp.getString(offlineTimesKey, null)
         if (raw.isNullOrBlank()) return mutableMapOf()
         val type = object : TypeToken<MutableMap<String, OfflineTimes>>() {}.type
         val parsed: MutableMap<String, OfflineTimes>? =
@@ -390,13 +417,31 @@ class SessionStore(context: Context) {
     }
 
     private fun saveOfflineMap(map: Map<String, OfflineTimes>) {
-        sp.edit().putString(KEY_OFFLINE_TIMES, Gson().toJson(map)).apply()
+        sp.edit().putString(offlineTimesKey, Gson().toJson(map)).apply()
     }
 
     /** 该任务在本机有没有「离线时间」记录 */
     fun offlineTimes(tableNo: String): OfflineTimes? = offlineMap()[tableNo]
 
     fun hasOfflineTimes(tableNo: String): Boolean = offlineMap().containsKey(tableNo)
+
+    /**
+     * **任意账号**在本机有没有这张单的离线记录。
+     *
+     * 只给「强制刷新时清理陈旧缓存」用：账本现在是按账号隔离的，
+     * 如果只查当前账号，切到 B 之后刷新就会把 A 还没上传的离线记录当成陈旧数据删掉。
+     */
+    fun hasOfflineTimesInAnyAccount(tableNo: String): Boolean {
+        if (hasOfflineTimes(tableNo)) return true
+        val prefix = KEY_OFFLINE_TIMES + "|"
+        val type = object : TypeToken<Map<String, OfflineTimes>>() {}.type
+        return sp.all.any { (key, value) ->
+            key != KEY_OFFLINE_TIMES && key.startsWith(prefix) && value is String &&
+                runCatching {
+                    Gson().fromJson<Map<String, OfflineTimes>>(value, type)?.containsKey(tableNo) == true
+                }.getOrDefault(false)
+        }
+    }
 
     fun setOfflineStart(
         tableNo: String,
@@ -434,8 +479,12 @@ class SessionStore(context: Context) {
      * 服务端任务投影既不带 executeUser、也没有按领取人过滤的接口，只能本地记。
      */
     var myClaimedTaskNos: Set<String>
-        get() = sp.getStringSet(KEY_MY_CLAIMED, emptySet())?.toSet() ?: emptySet()
-        set(value) = sp.edit().putStringSet(KEY_MY_CLAIMED, value).apply()
+        get() {
+            val key = scopedKey(KEY_MY_CLAIMED, accountKey)
+            migrateLegacyAccountScoped(KEY_MY_CLAIMED, key)
+            return sp.getStringSet(key, emptySet())?.toSet() ?: emptySet()
+        }
+        set(value) = sp.edit().putStringSet(scopedKey(KEY_MY_CLAIMED, accountKey), value).apply()
 
     fun addClaimedTasks(tableNos: Collection<String>) {
         if (tableNos.isEmpty()) return
@@ -481,6 +530,31 @@ class SessionStore(context: Context) {
             .remove(KEY_COMPANY_ID)
             .remove(KEY_STAFF_NAME)
             .apply()
+    }
+
+    /**
+     * 老版本把「我领过的任务」「离线时间账本」存成了**全局**键，换账号会串。
+     * 升级时把旧值搬给**当前**这个账号（用的人大概率就是它的主人），然后删掉全局键，
+     * 之后其他账号各有各的键，不会再看到别人的东西。
+     */
+    private fun migrateLegacyAccountScoped(legacyKey: String, scopedKey: String) {
+        if (!sp.contains(legacyKey)) return
+        if (sp.contains(scopedKey)) {
+            sp.edit().remove(legacyKey).apply()
+            return
+        }
+        val edit = sp.edit()
+        if (!sp.contains(scopedKey)) {
+            when (val value = sp.all[legacyKey]) {
+                is String -> edit.putString(scopedKey, value)
+                is Set<*> -> edit.putStringSet(scopedKey, value.filterIsInstance<String>().toSet())
+                is Boolean -> edit.putBoolean(scopedKey, value)
+                is Int -> edit.putInt(scopedKey, value)
+                is Long -> edit.putLong(scopedKey, value)
+                is Float -> edit.putFloat(scopedKey, value)
+            }
+        }
+        edit.remove(legacyKey).apply()
     }
 
     companion object {
@@ -587,3 +661,12 @@ fun mergeSavedAccount(
         .take(max)
 }
 
+
+/**
+ * 账号隔离用的存储键：同一个基础键，不同账号拿到不同的实际键。
+ *
+ * 例：`my_claimed_tasks|staff_4239459731621952` 与 `my_claimed_tasks|staff_4239459732506688`。
+ * 账号键为空时退回 `anonymous`，绝不退回「全局键」，否则又会串号。
+ */
+internal fun scopedKey(base: String, accountKey: String): String =
+    base + "|" + accountKey.ifBlank { "anonymous" }

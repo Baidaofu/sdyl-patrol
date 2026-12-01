@@ -145,6 +145,8 @@ class AuthRepository(
             host = normalized,
             useHttps = useHttps,
         )
+        // 账号相关的内存状态（「我领的 / 我签到的」按账号隔离）立刻切到新账号
+        session.refreshAccountKey()
         Unit
     }
 
@@ -199,6 +201,7 @@ class AuthRepository(
         session.persistCurrentAccount()
         session.clearLogin()
         WebCookies.clear()
+        session.refreshAccountKey()
         Unit
     }
 

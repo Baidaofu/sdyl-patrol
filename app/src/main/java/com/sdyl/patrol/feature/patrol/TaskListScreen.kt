@@ -72,10 +72,13 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.sdyl.patrol.Graph
 import com.sdyl.patrol.core.data.db.TaskEntity
 import com.sdyl.patrol.feature.patrol.model.PatrolTaskState
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -170,6 +173,17 @@ class TaskListViewModel : ViewModel() {
     /** 「我领的」＝ 本机记的 ∪ 服务端按领取人查出来的 */
     private val mineExtra = combine(myClaimed, serverMine) { claimed, srv -> claimed + srv }
 
+    /**
+     * 「我签过到的任务」按**当前账号**查（服务端人员 ID）。
+     *
+     * 以前这里在 VM 创建时就把 staffId 固定下来了：换账号后查询条件还是上一个人，
+     * A 的签到记录会挂到 B 的「我的」里（反过来也一样）。
+     * 现在跟着 SessionStore.staffIdFlow 走，切账号立刻换查询条件。
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val signedNos = Graph.session.staffIdFlow
+        .flatMapLatest { staffId -> repo.observeMySignedTableNos(staffId) }
+
     private data class Controls(
         val filter: TaskFilter,
         val syncing: Boolean,
@@ -182,7 +196,7 @@ class TaskListViewModel : ViewModel() {
     }
 
     val state: StateFlow<TaskListUiState> = combine(
-        repo.observeTasks(), controls, repo.observeMySignedTableNos(), mineExtra,
+        repo.observeTasks(), controls, signedNos, mineExtra,
     ) { all, c, signedNos, extra ->
         val f = c.filter
         val day = c.day
@@ -208,7 +222,19 @@ class TaskListViewModel : ViewModel() {
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TaskListUiState(syncing = true))
 
-    init { sync() }
+    init {
+        sync()
+        // 切账号（登录页登录、我的 → 切换账号、退出登录）时，立刻把上一个账号的
+        // 「我领的 / 我签到的」清掉并重新同步；原版客户端也是这个行为。
+        viewModelScope.launch {
+            Graph.session.accountKeyFlow.drop(1).collect {
+                serverMine.value = emptySet()
+                myClaimed.value = Graph.session.myClaimedTaskNos
+                error.value = null
+                sync()
+            }
+        }
+    }
 
     fun onFilterChange(f: TaskFilter) { filter.value = f }
 
@@ -230,7 +256,12 @@ class TaskListViewModel : ViewModel() {
      * 再插入，后果是刚做过并上传过的任务在列表里凭空消失）。现在只增量 upsert。
      */
     fun sync() {
-        if (syncing.value) return
+        if (syncing.value) {
+            // 同步中又来了刷新请求（例如刚切完账号）：等这一轮结束再跑一次，
+            // 否则切账号后的那次同步会被直接丢掉，界面继续显示上一个账号的缓存。
+            pendingSync = true
+            return
+        }
         syncing.value = true
         error.value = null
         viewModelScope.launch {
@@ -253,8 +284,15 @@ class TaskListViewModel : ViewModel() {
                 .onSuccess { serverMine.value = it }
                 .onFailure { /* 离线时拉不到，保留上一次的结果即可 */ }
             syncing.value = false
+            if (pendingSync) {
+                pendingSync = false
+                sync()
+            }
         }
     }
+
+    /** 同步进行中收到的再次同步请求 */
+    private var pendingSync = false
 
     fun consumeError() { error.value = null }
 
