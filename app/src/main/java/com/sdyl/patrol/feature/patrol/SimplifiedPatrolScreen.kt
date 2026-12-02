@@ -84,6 +84,10 @@ class SimplifiedPatrolViewModel(private val tableNo: String) : ViewModel() {
     private val _areas = MutableStateFlow<List<AreaEntity>>(emptyList())
     val areas = _areas.asStateFlow()
 
+    /** 区域是否已从本机库读到（没读到之前不要标红、不要闪「巡检点 0」） */
+    private val _areasLoaded = MutableStateFlow(false)
+    val areasLoaded = _areasLoaded.asStateFlow()
+
     /** 每个巡检点（区域）的签到时间文本，key = areaId */
     private val _areaTimes = MutableStateFlow<Map<String, String>>(emptyMap())
     val areaTimes = _areaTimes.asStateFlow()
@@ -144,6 +148,7 @@ class SimplifiedPatrolViewModel(private val tableNo: String) : ViewModel() {
         viewModelScope.launch {
             repo.observeAreas(tableNo).collect { list: List<AreaEntity> ->
                 _areas.value = list.sortedBy { it.sort }
+                _areasLoaded.value = true
                 val old = _areaTimes.value
                 _areaTimes.value = list.associate { it.id to old[it.id].orEmpty() }
                 // 巡检项要先拉到本机，界面才能给出「实际结果」设置
@@ -383,6 +388,7 @@ fun SimplifiedPatrolScreen(
     val signType by vm.signType.collectAsStateWithLifecycle()
     val signReason by vm.signReason.collectAsStateWithLifecycle()
     val areaItems by vm.areaItems.collectAsStateWithLifecycle()
+    val areasLoaded by vm.areasLoaded.collectAsStateWithLifecycle()
     val itemValues by vm.itemValues.collectAsStateWithLifecycle()
 
     val snackbar = remember { SnackbarHostState() }
@@ -396,13 +402,18 @@ fun SimplifiedPatrolScreen(
     val endMs = parsePatrolTimeOrNull(endText)
     val pointMs = areas.map { parsePatrolTimeOrNull(areaTimes[it.id].orEmpty()) ?: 0L }
     // 和普通巡检同一套判据：格式/先后/间隔不对就把对应输入框标红
-    val validation = ScheduleRules.validate(
-        planStart = task?.startTime ?: 0L,
-        planEnd = task?.endTime ?: 0L,
-        start = startMs ?: 0L,
-        points = pointMs,
-        end = endMs ?: 0L,
-    )
+    // 区域还没读到时先不判红：否则页面刚淡入会闪一排空红框（用户反馈「控件更新有延迟」观感）
+    val validation = if (!areasLoaded) {
+        ScheduleRules.Validation(false, false, emptySet(), emptyList())
+    } else {
+        ScheduleRules.validate(
+            planStart = task?.startTime ?: 0L,
+            planEnd = task?.endTime ?: 0L,
+            start = startMs ?: 0L,
+            points = pointMs,
+            end = endMs ?: 0L,
+        )
+    }
     val timeBad = validation.anyBad
 
     Scaffold(

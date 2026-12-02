@@ -10,6 +10,7 @@ import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import com.sdyl.patrol.ui.PageEnter
 
 object PatrolRoutes {
     const val TASKS = "tasks"
@@ -63,6 +64,7 @@ fun PatrolNav(navController: NavHostController = rememberNavController()) {
         popExitTransition = { ExitTransition.None },
     ) {
         composable(PatrolRoutes.TASKS) {
+            PageEnter {
             TaskListScreen(
                 onOpenTask = { task ->
                     task.tableNo?.takeIf { it.isNotBlank() }?.let { tableNo ->
@@ -79,44 +81,51 @@ fun PatrolNav(navController: NavHostController = rememberNavController()) {
                     }
                 },
             )
+            }
         }
         composable(PatrolRoutes.SIMPLIFIED) { entry ->
             val tableNo = Uri.decode(entry.arguments?.getString("tableNo").orEmpty())
-            SimplifiedPatrolScreen(
-                tableNo = tableNo,
-                onBack = back@{
-                    if (!gate.allow()) return@back
-                    navController.popBackStack()
-                },
-            )
+            PageEnter {
+                SimplifiedPatrolScreen(
+                    tableNo = tableNo,
+                    onBack = back@{
+                        if (!gate.allow()) return@back
+                        navController.popBackStack()
+                    },
+                )
+            }
         }
         composable(PatrolRoutes.TASK) { entry ->
             val tableNo = Uri.decode(entry.arguments?.getString("tableNo").orEmpty())
-            TaskDetailScreen(
-                tableNo = tableNo,
-                onBack = back@{
-                    if (!gate.allow()) return@back
-                    navController.popBackStack()
-                },
-                onOpenArea = open@ { areaId ->
-                    if (!gate.allow()) return@open
-                    val route = navController.currentBackStackEntry?.destination?.route
-                    if (route != PatrolRoutes.TASK) return@open
-                    navController.navigate(PatrolRoutes.area(tableNo, areaId))
-                },
-            )
+            PageEnter {
+                TaskDetailScreen(
+                    tableNo = tableNo,
+                    onBack = back@{
+                        if (!gate.allow()) return@back
+                        navController.popBackStack()
+                    },
+                    onOpenArea = open@ { areaId ->
+                        if (!gate.allow()) return@open
+                        val route = navController.currentBackStackEntry?.destination?.route
+                        if (route != PatrolRoutes.TASK) return@open
+                        navController.navigate(PatrolRoutes.area(tableNo, areaId))
+                    },
+                )
+            }
         }
         composable(PatrolRoutes.AREA) { entry ->
             val tableNo = Uri.decode(entry.arguments?.getString("tableNo").orEmpty())
             val areaId = Uri.decode(entry.arguments?.getString("areaId").orEmpty())
-            AreaWorkScreen(
-                tableNo = tableNo,
-                areaId = areaId,
-                onBack = back@{
-                    if (!gate.allow()) return@back
-                    navController.popBackStack()
-                },
-            )
+            PageEnter {
+                AreaWorkScreen(
+                    tableNo = tableNo,
+                    areaId = areaId,
+                    onBack = back@{
+                        if (!gate.allow()) return@back
+                        navController.popBackStack()
+                    },
+                )
+            }
         }
     }
 }

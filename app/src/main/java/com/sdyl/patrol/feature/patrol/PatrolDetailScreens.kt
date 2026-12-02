@@ -96,6 +96,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -121,7 +122,16 @@ class TaskDetailViewModel(private val tableNo: String) : ViewModel() {
     val serverTimesLoading: StateFlow<Boolean> = serverInfoLoading.asStateFlow()
     val serverTimesError: StateFlow<String?> = serverInfoError.asStateFlow()
 
+    /**
+     * 区域列表来自 Room，第一次发射之前是空表。
+     * 界面用 [isAreasLoaded] 区分「还没读到」和「确实没有区域」——
+     * 否则进入详情会先闪一下「该任务没有区域数据」再变成正常列表（用户反馈）。
+     */
+    private val areasLoaded = MutableStateFlow(false)
+    val isAreasLoaded: StateFlow<Boolean> = areasLoaded.asStateFlow()
+
     val areas: StateFlow<List<AreaEntity>> = repo.observeAreas(tableNo)
+        .onEach { areasLoaded.value = true }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val isSyncing: StateFlow<Boolean> = syncing.asStateFlow()
@@ -366,6 +376,7 @@ fun TaskDetailScreen(
 ) {
     val vm: TaskDetailViewModel = viewModel(key = "task-$tableNo") { TaskDetailViewModel(tableNo) }
     val areas by vm.areas.collectAsStateWithLifecycle()
+    val areasLoaded by vm.isAreasLoaded.collectAsStateWithLifecycle()
     val syncing by vm.isSyncing.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
     val toast by vm.message.collectAsStateWithLifecycle()
@@ -607,7 +618,12 @@ fun TaskDetailScreen(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
 
-            if (areas.isEmpty()) {
+            if (!areasLoaded) {
+                // 还没从本机库读到区域：占位等待，避免闪一下「没有区域数据」
+                Box(Modifier.fillMaxSize(), Alignment.Center) {
+                    CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                }
+            } else if (areas.isEmpty()) {
                 Box(Modifier.fillMaxSize(), Alignment.Center) {
                     Text(
                         "该任务没有区域数据\n可在任务列表点右上角同步图标重新获取",

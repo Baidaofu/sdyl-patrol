@@ -23,8 +23,8 @@ android {
         applicationId = "com.sdyl.patrol"
         minSdk = 24
         targetSdk = 36
-        versionCode = 6
-        versionName = "0.2.4"
+        versionCode = 7
+        versionName = "0.2.5"
         vectorDrawables { useSupportLibrary = true }
 
         // 本机私有的默认服务端（local.properties：sdyl.defaultServer=host:port），不入库
