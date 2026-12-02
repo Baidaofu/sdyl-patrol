@@ -1,6 +1,8 @@
 package com.sdyl.patrol.feature.video
 
 import android.net.Uri
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.runtime.Composable
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -19,7 +21,15 @@ object VideoRoutes {
 @Composable
 fun VideoNav() {
     val nav = rememberNavController()
-    NavHost(navController = nav, startDestination = VideoRoutes.LIST) {
+    NavHost(
+        navController = nav,
+        startDestination = VideoRoutes.LIST,
+        // 与巡检页一致：关掉默认转场，避免旧页面在淡出期间盖住新页面接收点击
+        enterTransition = { EnterTransition.None },
+        exitTransition = { ExitTransition.None },
+        popEnterTransition = { EnterTransition.None },
+        popExitTransition = { ExitTransition.None },
+    ) {
         composable(VideoRoutes.LIST) {
             VideoScreen(onOpenChannel = { ch ->
                 nav.navigate(VideoRoutes.player(ch.channel, ch.name))
