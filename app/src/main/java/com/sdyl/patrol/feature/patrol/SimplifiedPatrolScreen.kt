@@ -16,8 +16,6 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CloudUpload
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -95,19 +93,6 @@ class SimplifiedPatrolViewModel(private val tableNo: String) : ViewModel() {
 
     private val _endText = MutableStateFlow("")
     val endText = _endText.asStateFlow()
-
-    /**
-     * 哪些字段被「固定」了（固定后点随机不会变）。
-     * 用户要求：可以先固定某个值，再按随机只改其余的值。
-     */
-    private val _lockedStart = MutableStateFlow(false)
-    val lockedStart = _lockedStart.asStateFlow()
-
-    private val _lockedEnd = MutableStateFlow(false)
-    val lockedEnd = _lockedEnd.asStateFlow()
-
-    private val _lockedPoints = MutableStateFlow<Set<String>>(emptySet())
-    val lockedPoints = _lockedPoints.asStateFlow()
 
     /** 进入页面后只自动排一次，之后用户改了就不再自动覆盖 */
     private var autoArranged = false
@@ -208,18 +193,6 @@ class SimplifiedPatrolViewModel(private val tableNo: String) : ViewModel() {
 
     fun setEnd(text: String) { _endText.value = text }
 
-    fun toggleStartLock() { _lockedStart.value = !_lockedStart.value }
-
-    fun toggleEndLock() { _lockedEnd.value = !_lockedEnd.value }
-
-    fun togglePointLock(areaId: String) {
-        _lockedPoints.value = if (areaId in _lockedPoints.value) {
-            _lockedPoints.value - areaId
-        } else {
-            _lockedPoints.value + areaId
-        }
-    }
-
     fun setSignType(type: String) { _signType.value = type }
 
     fun setSignReason(text: String) { _signReason.value = text }
@@ -228,7 +201,6 @@ class SimplifiedPatrolViewModel(private val tableNo: String) : ViewModel() {
      * 自动随机排时间（用户要求）。
      *
      * 窗口取任务自身的计划时间；不贴计划边界、跨度不超过窗口 85%，避免极端取值。
-     * 被「固定」的字段保持不变，其余重排；固定值本身排不下时报错提示。
      * 只改文本框，不写库、不联网。
      */
     fun arrangeTimes() {
@@ -244,42 +216,10 @@ class SimplifiedPatrolViewModel(private val tableNo: String) : ViewModel() {
             return
         }
 
-        val fixedStart = if (_lockedStart.value) {
-            parsePatrolTimeOrNull(_startText.value)
-                ?: run {
-                    _toast.value = "固定的开始时间格式不对，应为 yyyy-MM-dd HH:mm:ss"
-                    return
-                }
-        } else {
-            null
-        }
-        val fixedEnd = if (_lockedEnd.value) {
-            parsePatrolTimeOrNull(_endText.value)
-                ?: run {
-                    _toast.value = "固定的结束时间格式不对，应为 yyyy-MM-dd HH:mm:ss"
-                    return
-                }
-        } else {
-            null
-        }
-        val fixedPoints = LinkedHashMap<Int, Long>()
-        areas.forEachIndexed { index, area ->
-            if (area.id !in _lockedPoints.value) return@forEachIndexed
-            val t = parsePatrolTimeOrNull(_areaTimes.value[area.id].orEmpty())
-            if (t == null) {
-                _toast.value = "固定的巡检点${index + 1}时间格式不对，应为 yyyy-MM-dd HH:mm:ss"
-                return
-            }
-            fixedPoints[index] = t
-        }
-
         ScheduleRules.generate(
             planStart = planStart,
             planEnd = planEnd,
             count = areas.size,
-            fixedStart = fixedStart,
-            fixedEnd = fixedEnd,
-            fixedPoints = fixedPoints,
         ).onSuccess { times ->
             applyTimes(areas, times)
         }.onFailure { e ->
@@ -444,9 +384,6 @@ fun SimplifiedPatrolScreen(
     val signReason by vm.signReason.collectAsStateWithLifecycle()
     val areaItems by vm.areaItems.collectAsStateWithLifecycle()
     val itemValues by vm.itemValues.collectAsStateWithLifecycle()
-    val lockedStart by vm.lockedStart.collectAsStateWithLifecycle()
-    val lockedEnd by vm.lockedEnd.collectAsStateWithLifecycle()
-    val lockedPoints by vm.lockedPoints.collectAsStateWithLifecycle()
 
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(toast) {
@@ -525,8 +462,6 @@ fun SimplifiedPatrolScreen(
                 onValueChange = vm::setStart,
                 onNow = { vm.setStart(vm.nowText()) },
                 bad = validation.startBad,
-                locked = lockedStart,
-                onToggleLock = vm::toggleStartLock,
             )
 
             Text("巡检点（${areas.size}）", style = MaterialTheme.typography.titleMedium)
@@ -537,8 +472,6 @@ fun SimplifiedPatrolScreen(
                     onValueChange = { vm.setAreaTime(area.id, it) },
                     onNow = { vm.setAreaTime(area.id, vm.nowText()) },
                     bad = index in validation.badPoints,
-                    locked = area.id in lockedPoints,
-                    onToggleLock = { vm.togglePointLock(area.id) },
                 )
                 // 「实际结果」设置（用户要求）：是否型给 是/否，其它给 正常/异常/可疑
                 SimplifiedAreaItems(
@@ -554,18 +487,10 @@ fun SimplifiedPatrolScreen(
                 onValueChange = vm::setEnd,
                 onNow = { vm.setEnd(vm.nowText()) },
                 bad = validation.endBad,
-                locked = lockedEnd,
-                onToggleLock = vm::toggleEndLock,
             )
 
             // 简化巡检也要能改「上报人员」，和「我的 → 上报人员」共用同一份设置。
             ReporterSettingCard()
-
-            Text(
-                "点右侧的锁可以固定某个时间：再按随机时固定值不变，只重排其余时间。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
 
             // 用户要求：挪到「设置结束任务时间」下面，并做得明显一些（原来是灰灰的文字按钮）
             OutlinedButton(
@@ -581,7 +506,7 @@ fun SimplifiedPatrolScreen(
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(Modifier.width(8.dp))
-                Text("自动随机排时间（固定的保持不变）")
+                Text("自动随机排实际开始 / 各巡检点 / 实际结束")
             }
 
             // 签到方式：跟常规区域作业面板一致，默认 NFC刷卡签到；手动签到必须填原因（用户 m04138）
@@ -698,33 +623,16 @@ private fun TimeField(
     onValueChange: (String) -> Unit,
     onNow: () -> Unit,
     bad: Boolean,
-    locked: Boolean = false,
-    onToggleLock: (() -> Unit)? = null,
 ) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        // 用户 m06106：改成六个格子分块填入（中间的分隔符不用打）+ 日期/时间圆盘选择
-        DateTimeField(
-            label = label,
-            value = value,
-            onValueChange = onValueChange,
-            isError = bad,
-            onNow = onNow,
-            modifier = Modifier.weight(1f),
-        )
-        if (onToggleLock != null) {
-            IconButton(onClick = onToggleLock) {
-                Icon(
-                    imageVector = if (locked) Icons.Filled.Lock else Icons.Filled.LockOpen,
-                    contentDescription = if (locked) "取消固定" else "固定这个时间",
-                    tint = if (locked) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                )
-            }
-        }
-    }
+    // 用户 m06106：改成六个格子分块填入（中间的分隔符不用打）+ 日期/时间圆盘选择
+    DateTimeField(
+        label = label,
+        value = value,
+        onValueChange = onValueChange,
+        isError = bad,
+        onNow = onNow,
+        modifier = Modifier.fillMaxWidth(),
+    )
 }
 
 /**

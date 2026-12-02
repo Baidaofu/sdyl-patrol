@@ -3,6 +3,7 @@
 package com.sdyl.patrol.feature.patrol
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -615,12 +616,35 @@ fun TaskDetailScreen(
                     )
                 }
             } else {
+                // 巡检点之间签到时间间隔 < 2 分钟的，两端都标红（用户要求）
+                val tooClose = mutableSetOf<String>()
+                areas.filter { it.isSigned && (it.cardTime ?: 0L) > 0L }
+                    .sortedBy { it.cardTime }
+                    .zipWithNext()
+                    .forEach { (a, b) ->
+                        val gap = (b.cardTime ?: 0L) - (a.cardTime ?: 0L)
+                        if (gap < ScheduleRules.MIN_POINT_GAP) {
+                            tooClose += a.id
+                            tooClose += b.id
+                        }
+                    }
+
                 LazyColumn(
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     items(areas, key = { it.id }) { area ->
-                        AreaCard(area) { onOpenArea(area.id) }
+                        AreaCard(
+                            area = area,
+                            warnings = buildList {
+                                if (area.id in tooClose) add("与相邻巡检点间隔不足 2 分钟")
+                                if (area.totalNum > 0 &&
+                                    (area.finishNum < area.totalNum || area.abnormalNum > 0)
+                                ) {
+                                    add("巡检项未全部确认「是」")
+                                }
+                            },
+                        ) { onOpenArea(area.id) }
                     }
                 }
             }
@@ -669,14 +693,27 @@ private fun TaskActionBar(progress: PatrolRepository.TaskProgress?, busy: String
 }
 
 @Composable
-private fun AreaCard(area: AreaEntity, onClick: () -> Unit) {
+private fun AreaCard(
+    area: AreaEntity,
+    warnings: List<String> = emptyList(),
+    onClick: () -> Unit,
+) {
+    val shape = MaterialTheme.shapes.large
     Card(
         onClick = onClick,
-        shape = MaterialTheme.shapes.large,
+        shape = shape,
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         ),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (warnings.isEmpty()) {
+                    Modifier
+                } else {
+                    Modifier.border(1.5.dp, MaterialTheme.colorScheme.error, shape)
+                },
+            ),
     ) {
         Column(Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -716,6 +753,14 @@ private fun AreaCard(area: AreaEntity, onClick: () -> Unit) {
                         )
                     }
                 }
+            }
+            warnings.forEach { warn ->
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    warn,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
             }
         }
     }
